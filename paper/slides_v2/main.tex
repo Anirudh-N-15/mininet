@@ -1,0 +1,660 @@
+\documentclass{beamer}
+
+% ---------------- Theme ----------------
+\usetheme{Madrid}
+\setbeamertemplate{caption}[numbered]
+
+% ---------------- Packages ----------------
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{cite}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[absolute,overlay]{textpos}
+\usetikzlibrary{positioning,arrows.meta}
+
+\graphicspath{{images/}}
+
+% Colours used in the diagrams
+\definecolor{atk}{HTML}{B42318}
+\definecolor{usr}{HTML}{1B7F4B}
+\definecolor{gate}{HTML}{B45309}
+\definecolor{ctl}{HTML}{1D4ED8}
+
+% ---------------- Title Information ----------------
+\title[DDoS Mitigation using AI in SDN]{DDoS Mitigation using AI in SDN}
+\subtitle{Evidence-Gated Learning against Slow-Ramp DDoS Attacks}
+\author{
+Anirudh Nambiar B230629CS \\[4pt]
+}
+
+% ---------------- Footline ----------------
+\setbeamertemplate{footline}{
+  \leavevmode%
+  \hbox{%
+    % Left part
+    \begin{beamercolorbox}[
+      wd=.5\paperwidth,
+      ht=2.5ex,
+      dp=1.2ex,
+      left
+    ]{author in head/foot}%
+      \hspace{1em}Anirudh Nambiar B230629CS
+    \end{beamercolorbox}%
+
+    % Right part
+    \begin{beamercolorbox}[
+      wd=.5\paperwidth,
+      ht=2.5ex,
+      dp=1.2ex,
+      right
+    ]{title in head/foot}%
+      DDoS Mitigation using AI in SDN \quad \insertframenumber/\inserttotalframenumber
+      \hspace{1em}
+    \end{beamercolorbox}%
+  }
+}
+
+% ---------------- Institute ----------------
+\institute[NIT Calicut]{
+\textbf{Guided by} \\
+Dr. Arun Raj Kumar P \\
+Associate Professor, CSED \\[8pt]
+Department of Computer Science and Engineering \\
+National Institute of Technology Calicut
+}
+
+\date{\today}
+
+% ================= Document =================
+\begin{document}
+
+% -------- Title Slide --------
+\begin{frame}
+
+\begin{tikzpicture}[remember picture,overlay]
+\node[opacity=0.1] at (current page.center)
+{
+    \includegraphics[width=0.5\paperwidth]{nitc_logo.png}
+};
+\end{tikzpicture}
+
+\titlepage
+\end{frame}
+
+% -------- Outline --------
+\begin{frame}{Outline}
+\tableofcontents
+\end{frame}
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+\begin{frame}{Recap: SDN and where DDoS detection happens}
+\begin{itemize}
+    \item SDN separates the \textbf{control plane} (the controller decides) from the \textbf{data plane} (switches forward packets).
+    \item The controller talks to switches with \textbf{OpenFlow}: it installs flow rules and reads each rule's \textbf{packet counters}.
+    \item So the controller can watch traffic and run a \textbf{DDoS detector}.
+\end{itemize}
+\vspace{2mm}
+\centering
+\begin{tikzpicture}[>=Stealth, every node/.style={font=\small}]
+\node[draw, rounded corners, fill=blue!8, minimum width=34mm, minimum height=8mm] (c) at (0,1.6) {Ryu controller + detector};
+\node[draw, rounded corners, fill=gray!10, minimum width=20mm, minimum height=7mm] (s) at (0,0) {OpenFlow switch};
+\node[draw, rounded corners, minimum width=16mm] (h) at (-3.4,0) {Clients};
+\node[draw, rounded corners, minimum width=16mm] (v) at (3.4,0) {Web server};
+\draw[->, thick] (h) -- (s); \draw[->, thick] (s) -- (v);
+\draw[<->, thick, dashed, ctl] (c) -- node[right, font=\scriptsize]{rules down, counters up} (s);
+\end{tikzpicture}
+\end{frame}
+
+\begin{frame}{Background: TCP connections and the SYN flood}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{A normal visit}
+\begin{enumerate}
+    \item Client: \textbf{SYN} (``hello'')
+    \item Server: \textbf{SYN-ACK}
+    \item Client: \textbf{ACK}, then the request
+    \item Server: \textbf{FIN} (``goodbye'')
+\end{enumerate}
+\vspace{2mm}
+\textbf{SYN flood}
+\begin{itemize}
+    \item Attacker sends SYNs from \textbf{fake (spoofed)} addresses.
+    \item Server waits for an ACK that never comes: a \textbf{half-open} connection.
+    \item When the half-open queue fills, real users are delayed or refused.
+\end{itemize}
+\column{0.5\textwidth}
+\centering
+\begin{tikzpicture}[>=Stealth, font=\scriptsize]
+\node at (0,3.6) {\textbf{Client}}; \node at (3,3.6) {\textbf{Server}};
+\draw[gray] (0,3.3) -- (0,0); \draw[gray] (3,3.3) -- (3,0);
+\draw[->, thick] (0,3.0) -- node[above, sloped]{SYN} (3,2.6);
+\draw[->, thick] (3,2.4) -- node[above, sloped]{SYN-ACK} (0,2.0);
+\draw[->, thick] (0,1.8) -- node[above, sloped]{ACK + request} (3,1.4);
+\draw[->, thick, usr] (3,0.9) -- node[above, sloped]{\textbf{FIN} (completed)} (0,0.5);
+\end{tikzpicture}\\[2mm]
+\footnotesize A spoofed SYN never gets past step 1, so it \alert{never produces a FIN}.
+\end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Problem Statement}
+% =====================================================================
+\begin{frame}{The detector's dilemma}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Fixed ``normal'' (static threshold)}
+\begin{itemize}
+    \item[\textcolor{usr}{$\checkmark$}] catches attacks
+    \item[\textcolor{atk}{$\times$}] \alert{false alarm} whenever real users grow (flash crowd, busy hour)
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Adaptive ``normal'' (EWMA, online ML)}
+\begin{itemize}
+    \item[\textcolor{usr}{$\checkmark$}] follows real growth
+    \item[\textcolor{atk}{$\times$}] keeps re-learning normal, so it can be \alert{taught to accept an attack}
+\end{itemize}
+\end{columns}
+\vspace{5mm}
+\begin{block}{Frog-boiling attack}
+The attacker raises the flood \textbf{slowly}. Every second looks only a little higher than what the
+detector already learned, so it is learned as normal. Like a frog in slowly heating water, the
+detector never reacts. Known outside SDN \cite{rubinstein2009antidote,chantin2009frog}, \textbf{not studied for SDN DDoS detectors}.
+\end{block}
+\end{frame}
+
+\begin{frame}{We showed the attack works in SDN}
+\begin{figure}
+    \centering
+    \includegraphics[width=\linewidth]{step2_ramp_vs_abrupt.png}
+    \caption{The same $10\times$ SYN flood against an adaptive (EWMA) detector}
+\end{figure}
+\begin{itemize}
+    \item \textbf{Abrupt} flood: first alarm after \textbf{1.2\,s}.
+    \item \textbf{Slow ramp} (+2\% per second): reaches \textbf{10.3$\times$} normal with \alert{zero alarms}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Problem Statement}
+\begin{block}{}
+How can an SDN controller let a DDoS detector \textbf{adapt to real changes in traffic}
+without letting it \textbf{learn a slowly growing attack}, and then \textbf{stop the attack without
+hurting real users}?
+\end{block}
+\vspace{3mm}
+\begin{itemize}
+    \item Static thresholds: false alarms on flash crowds.
+    \item Adaptive and online-ML detectors: poisoned by slow attacks.
+    \item Plain rate limiting: blocks real users together with the attacker.
+    \item Sending packets to the controller for inspection: overloads the controller during the attack.
+\end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{Objectives}
+% =====================================================================
+\begin{frame}{Objectives}
+\begin{enumerate}
+    \item Show whether adaptive SDN detectors (EWMA and Half-Space Trees) can be poisoned by a slow-ramp SYN flood.
+    \item Design a defence that catches the slow attack \textbf{in every run} with \textbf{no extra false alarms} on a real flash crowd.
+    \item Keep controller load constant: use switch \textbf{counters only}, no packets sent to the controller.
+    \item Mitigate so that real users suffer \textbf{less} than with no mitigation.
+    \item Evaluate everything with repeated runs (mean $\pm$ 95\% confidence interval).
+\end{enumerate}
+\end{frame}
+
+% =====================================================================
+\section{Proposed System}
+% =====================================================================
+\begin{frame}{Key idea: learn only from traffic the server completes}
+\begin{itemize}
+    \item Real users \textbf{finish} their connections, so the server sends a FIN. Spoofed SYNs never do.
+    \item The switch counts both; the controller divides them every second:
+\end{itemize}
+\[
+  \text{completion } e_n \;=\; \frac{\text{FINs sent by the server}}{\text{SYNs sent to the server}}\quad(\text{last 5 s})
+\]
+\vspace{-2mm}
+\begin{itemize}
+    \item Real users, even a sudden crowd: $e_n \approx 1$.
+    \item Attack at $m\times$ the users' rate: $e_n \approx 1/m$ \ (e.g.\ $10\times$ flood $\Rightarrow e_n \approx 0.1$).
+\end{itemize}
+\begin{block}{Learning Gate}
+The detector may update its idea of ``normal'' \textbf{only while $e_n \ge \tau = 0.7$}.\\
+The gate never raises alarms itself. It only decides \textbf{when the detector may learn}.
+\end{block}
+\vspace{1mm}
+We call this \textbf{Evidence-Gated Learning (EGL)}.
+\end{frame}
+
+\begin{frame}{System Architecture}
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm,>=Stealth,
+  b/.style={draw,rounded corners,align=center,font=\footnotesize,inner sep=3pt,minimum height=9mm,fill=white},
+  st/.style={b,minimum width=26mm},
+  arr/.style={->,thick},
+  ctlarr/.style={->,thick,dashed,ctl},
+  lbl/.style={font=\scriptsize,text=black!60,align=center}]
+\node[b,draw=atk,minimum width=20mm] (atk) at (0,0.6) {Attackers\\h1, h11, h12};
+\node[b,draw=usr,minimum width=20mm] (usr) at (0,-0.75) {Users\\h2--h9};
+\node[b,align=left,text width=46mm] (t0) at (4.3,0) {\textbf{Table 0: count \& protect}\\SYNs to the server ($x_n$)\\FINs from the server's port ($e_n$)\\on alarm: meter + bypass};
+\node[b,minimum width=17mm] (t1) at (8.0,0) {\textbf{Table 1}\\forwarding};
+\node[b,draw=ctl,minimum width=17mm] (srv) at (10.5,0) {\textbf{Web server}\\h10};
+\draw[arr] (atk.east) -- ++(0.3,0) |- ([yshift=2.5mm]t0.west);
+\draw[arr] (usr.east) -- ++(0.3,0) |- ([yshift=-2.5mm]t0.west);
+\draw[arr] (t0) -- (t1); \draw[arr] (t1) -- (srv);
+\node[lbl,anchor=south west] at (-1.1,1.35) {\textbf{Data plane}: Open vSwitch (Mininet)};
+\draw[black!30,rounded corners] (-1.25,-1.35) rectangle (11.6,1.3);
+\node[st] (tel) at (2.6,-3.3) {\textbf{1. Telemetry}\\counters every 1\,s};
+\node[st] (det) at (6.6,-3.3) {\textbf{2. Detector}\\EWMA or HST};
+\node[st,draw=atk] (mit) at (10.5,-3.3) {\textbf{4. Mitigator}\\meter + bypass};
+\node[st,draw=gate,line width=1pt] (gate) at (6.6,-5.3) {\textbf{3. Learning Gate}\\learn only if $e_n \ge \tau$};
+\node[st] (base) at (10.5,-5.3) {\textbf{Trusted baseline}\\median of\\trusted seconds};
+\draw[arr] (tel) -- node[lbl,above]{$x_n$} (det);
+\draw[arr,atk] (det) -- node[lbl,above]{alarm} (mit);
+\draw[arr] (tel.south) |- node[lbl,above,pos=0.75]{$e_n$} (gate.west);
+\draw[arr,gate] (gate) -- node[lbl,right]{learn?} (det);
+\draw[arr] (gate) -- (base); \draw[arr] (base) -- node[lbl,right]{meter rate} (mit);
+\node[lbl,anchor=north west] at (0.9,-6.2) {\textbf{Control plane}: Ryu controller};
+\draw[black!30,rounded corners] (0.85,-6.2) rectangle (12.0,-2.45);
+\draw[ctlarr] (t0.south -| tel) -- node[lbl,left]{counters} (tel.north);
+\draw[ctlarr] (mit.north) -- ++(0,0.95) -| node[lbl,above,pos=0.25]{install rules} ([xshift=10mm]t0.south);
+\end{tikzpicture}}
+\end{frame}
+
+\begin{frame}{Flow: attack $\rightarrow$ detection $\rightarrow$ mitigation}
+\centering
+\begin{tikzpicture}[x=0.95cm,y=0.85cm,>=Stealth, font=\scriptsize]
+\draw[->] (0,0) -- (9.2,0) node[below left]{time};
+\draw[->] (0,0) -- (0,4.6) node[above right]{SYN rate ($\times$ normal)};
+\draw[dashed, gray] (0,0.6) -- (8.8,0.6) node[right]{1$\times$};
+\draw[dashed, gate] (0,1.15) -- (8.8,1.15) node[right]{1.43$\times$};
+\draw[dashed, atk] (0,2.3) -- (8.8,2.3) node[right]{2.9$\times$};
+\draw[very thick, atk] (0,0.6) -- (1.5,0.6);
+\draw[very thick, atk, domain=1.5:7.6, samples=60] plot (\x,{0.6*exp(0.3*(\x-1.5))});
+\fill[gate] (3.67,1.15) circle (2.5pt);
+\fill[atk] (5.98,2.3) circle (2.5pt);
+\node[align=center] at (0.85,1.75) {\textbf{1} warm-up:\\learn normal};
+\node[align=center, gate] at (2.2,3.75) {\textbf{2} completion $<0.7$:\\gate closes,\\learning frozen};
+\draw[->, gate] (2.6,3.0) -- (3.6,1.27);
+\node[align=center, atk] at (4.9,4.0) {\textbf{3} crosses frozen\\alarm line: \textbf{ALARM}};
+\draw[->, atk] (5.3,3.55) -- (5.93,2.42);
+\node[align=center, usr] at (7.6,1.7) {\textbf{4} same second:\\meter + bypass};
+\draw[->, usr] (6.8,1.85) -- (6.1,2.22);
+\end{tikzpicture}
+\begin{enumerate}\footnotesize
+    \item Attacker starts a slow ramp of spoofed SYNs.
+    \item SYNs rise, FINs do not: completion falls. At $1.43\times$ the gate \textbf{freezes learning}.
+    \item The rate crosses the frozen alarm line at about $2.9\times$: \textbf{alarm}.
+    \item Meter + bypass rules are installed; removed 10\,s after the alarm clears.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Detection: what detects, and what the gate adds}
+\begin{table}
+\centering\scriptsize
+\begin{tabular}{lll}
+\toprule
+\textbf{Detector} & \textbf{Type} & \textbf{Raises an alarm when} \\
+\midrule
+Static & fixed threshold & z-score of SYN rate $> 3$ \\
+EWMA & adaptive statistical & rate $> \mu + 3\sigma$ ($\mu,\sigma$ keep learning) \\
+Half-Space Trees & online ML, unsupervised & point lands in a rarely-seen region \\
+\midrule
+\textbf{EWMA + gate} & adaptive + evidence & as EWMA; learns only if $e_n \ge 0.7$ \\
+HST + gate & online ML + evidence & as HST; learns only if $e_n \ge 0.7$ \\
+\bottomrule
+\end{tabular}
+\caption{The five configurations, all run side by side on the same traffic}
+\end{table}
+\begin{itemize}
+    \item The detectors see only the traffic rates, never $e_n$: any gain comes from the gate alone.
+    \item The gate also guards the \textbf{warm-up}, so an attack that starts early is not learned either.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Mitigation: protect verified clients, meter the rest}
+\begin{itemize}
+    \item A plain SYN rate limit is unfair: in a $10\times$ flood, 9 of 10 SYNs are fake, so real users are mostly dropped.
+    \item Each server FIN names a client that \textbf{really completed} a connection: a \textbf{verified client}.
+\end{itemize}
+\vspace{1mm}
+\begin{block}{On an alarm, the controller installs two kinds of rules}
+\begin{enumerate}
+    \item \textbf{OpenFlow meter}: new connections (SYNs) to the server are limited to $1.5\times$ the trusted baseline (about 9 per second).
+    \item \textbf{Bypass rule} for each verified client: its SYNs skip the meter.
+\end{enumerate}
+\end{block}
+\begin{itemize}
+    \item A spoofed address can \textbf{never} be verified, because it never completes.
+    \item Rules are removed 10\,s after the alarm clears.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{What makes it novel}
+\begin{enumerate}
+    \item \textbf{New attack for SDN}: first study (to our knowledge) of frog-boiling against SDN DDoS detectors, on a statistical (EWMA) and an online-ML (HST) detector, with a formula for how fast it works.
+    \item \textbf{New use of old evidence}: SYN/FIN pairing was used before as a \emph{detector} \cite{wang2002syn}. We use it to decide \emph{when a detector may learn}. It works with any learning detector.
+    \item \textbf{Unforgeable and cheap}: FINs are counted only on the server's switch port, using switch counters. No packets go to the controller, and nothing changes in the switch.
+    \item \textbf{One signal, two jobs}: the same evidence also picks out verified clients for mitigation.
+\end{enumerate}
+\end{frame}
+
+% =====================================================================
+\section{Implementation \& Experimental Setup}
+% =====================================================================
+\begin{frame}{Implementation}
+\small
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{|p{3cm}|p{3cm}|p{4.2cm}|}
+\hline
+\textbf{Component} & \textbf{Tool / Framework} & \textbf{Purpose} \\
+\hline
+Network emulation & Mininet & 3 switches, 12 hosts \\
+\hline
+Switches & Open vSwitch & OpenFlow 1.3 tables, meters, counters \\
+\hline
+SDN controller & Ryu 4.34 (Python) & 3 apps: telemetry, detectors + gate, mitigator \\
+\hline
+Attack generator & Raw-socket Python & Exact abrupt / ramp spoofed SYN floods \\
+\hline
+Real users & curl loops & Every request logged (QoS) \\
+\hline
+Analysis & Python, matplotlib & Tables and figures, 95\% CI \\
+\hline
+\end{tabular}
+\vspace{0.3cm}
+\caption{Technology stack}
+\end{table}
+\footnotesize We wrote our own SYN sender because \texttt{hping3} cannot change its rate during a run. The switch counted 98--99\% of planned packets.
+\end{frame}
+
+\begin{frame}{Test Topology}
+\centering
+\begin{tikzpicture}[
+  sw/.style={draw, rounded corners=2pt, fill=blue!10, minimum width=11mm, minimum height=6mm, font=\small\bfseries},
+  hs/.style={draw, rounded corners=2pt, minimum width=8mm, minimum height=5.5mm, font=\scriptsize, align=center},
+  atkh/.style={hs, draw=atk, fill=atk!10},
+  usrh/.style={hs, draw=usr, fill=usr!10},
+  srvh/.style={hs, draw=ctl, fill=ctl!15, line width=1pt},
+  gwh/.style={hs, fill=black!8}]
+\node[sw] (s3) at (0,0) {s3};
+\node[sw] (s1) at (-3.0,-1.4) {s1};
+\node[sw] (s2) at (3.0,-1.4) {s2};
+\node[atkh] (h12) at (0,1.1) {h12};
+\draw (s3) -- (h12);
+\draw (s1) -- (s3) -- (s2);
+\foreach \n/\x/\st in {h1/-5.1/atkh, h2/-4.25/usrh, h3/-3.4/usrh, h4/-2.55/usrh, h5/-1.7/gwh, h11/-0.85/atkh}{
+  \node[\st] (\n) at (\x,-2.8) {\n}; \draw (s1) -- (\n);}
+\foreach \n/\x/\st in {h6/1.3/usrh, h7/2.15/usrh, h8/3.0/usrh, h9/3.85/usrh, h10/4.9/srvh}{
+  \node[\st] (\n) at (\x,-2.8) {\n}; \draw (s2) -- (\n);}
+\node[font=\tiny, below=0.5mm of h10, align=center] {web server\\(port 6)};
+\node[font=\tiny, below=0.5mm of h5, align=center] {gateway};
+\node[atkh, anchor=west] at (-5.3,0.9) {attacker};
+\node[usrh, anchor=west] at (-5.3,0.35) {user};
+\end{tikzpicture}
+\begin{itemize}\footnotesize
+    \item \textbf{h10}: protected web server (queue 511 like nginx; SYN cookies off). Counters sit on s2, port 6.
+    \item \textbf{h1, h11, h12}: attackers on \textbf{all three switches} (a real distributed attack).
+    \item \textbf{Users}: h2--h4, h6--h9; each uses 20 different addresses, every visitor treated as new.
+    \item \textbf{h5}: the server's gateway, so replies to fake addresses leave the network.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Test scenarios and QoS measurement}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Scenarios} (after 60\,s of normal traffic)
+\begin{itemize}\small
+    \item \textbf{Abrupt}: jump to $10\times$ ($\approx$60 SYN/s)
+    \item \textbf{Slow ramp}: +0.5, 1, 2\% per second to $10\times$
+    \item \textbf{Flash crowd}: real users $3 \rightarrow 15$ in 60\,s (no attack)
+    \item \textbf{Early}: attack during warm-up
+    \item \textbf{Completing bots}: real HTTP requests (known limit)
+    \item \textbf{Distributed}: attack split over 3 hosts
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{QoS = what real users experience}
+\begin{itemize}\small
+    \item Every user request logs its HTTP code and \textbf{connect time}.
+    \item \textbf{Failed}: no HTTP 200 within 4\,s.
+    \item \textbf{Delayed}: connect time $\ge$ 0.9\,s, meaning the first SYN was lost and retried.
+    \item \textbf{Server stress}: half-open connections, sampled every second.
+\end{itemize}
+\end{columns}
+\vspace{3mm}
+\footnotesize 57 runs on a laptop (kernel datapath) + 12 runs after the fixes. 3--5 repeats per case.
+\end{frame}
+
+% =====================================================================
+\section{Results}
+% =====================================================================
+\begin{frame}{Result 1: the gate catches the slow attack}
+\begin{figure}
+    \centering
+    \includegraphics[width=\linewidth]{step4_detectors.png}
+    \caption{One run of each scenario. Red marks = alarms; grey = gate closed}
+\end{figure}
+\end{frame}
+
+\begin{frame}{Result 1: over repeated runs}
+\begin{table}
+\centering\footnotesize
+\begin{tabular}{lccc}
+\toprule
+ & \textbf{Abrupt $10\times$} & \textbf{Slow ramp (+0.5\%/s)} & \textbf{Flash crowd} \\
+ & caught & caught (at what size) & false alarms \\
+\midrule
+Static & 5/5 (1.1\,s) & 5/5 (2.17$\times$) & \alert{5/5} \\
+EWMA & 5/5 (1.1\,s) & \alert{1/5} (10.2$\times$) & 1/5 \\
+Half-Space Trees & 5/5 (1.1\,s) & \alert{1/5} & \alert{5/5} \\
+\midrule
+\textbf{EWMA + gate} & \textbf{5/5 (1.1\,s)} & \textbf{5/5 (2.89$\times$ $\pm$ 0.11)} & \textbf{1/5} \\
+HST + gate & 5/5 (1.1\,s) & 5/5 (1.93$\times$) & \alert{5/5} \\
+\bottomrule
+\end{tabular}
+\caption{Detection over 5 runs per scenario}
+\end{table}
+\begin{itemize}\small
+    \item \textbf{EWMA + gate} is the only one that catches every slow attack and stays quiet for real users.
+    \item Same at +1\%/s (3/3) and +2\%/s (3/3). Plain EWMA: 2 of 11 ramps in total.
+    \item The single crowd false alarm is EWMA's own (same run with or without the gate).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Theory matches the measurements}
+\begin{itemize}
+    \item Attack at $m\times$ the users' rate $\Rightarrow$ $e_n \approx 1/m$. Gate closes when $1/m < 0.7$:
+    \[ m^{*} = 1/0.7 \approx 1.43 \qquad \textbf{measured: } 1.43\times \]
+    \item After that, ``normal'' is frozen near $1.43\times$ and the alarm line is 3 standard deviations above it:
+    \[ \text{predicted alarm} \approx 2.9\times \qquad \textbf{measured: } 2.89 \pm 0.11\times \]
+    \item Without the gate, if the attack stays a fraction $g$ above what EWMA learned (weight $\beta$), ``normal'' grows by $(1+\beta g)$ per second:
+    \[ n = \frac{\ln F}{\ln(1+\beta g)} \ \text{seconds to reach } F\times \]
+    e.g.\ $\beta = 0.1$, $g = 0.2$: $10\times$ in only 116\,s, with \alert{no alarm}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Result 2: mitigation keeps real users served}
+\begin{figure}
+    \centering
+    \includegraphics[height=0.5\textheight]{fig_mitigation.png}
+    \caption{Requests failed or delayed (left) and server half-open peak (right), 3 runs per policy}
+\end{figure}
+\begin{itemize}\footnotesize
+    \item Requests failed or delayed: none \textbf{34.5\%}, plain meter \alert{87.7\%}, meter + bypass \textbf{0.4\%}.
+    \item Server queue: full (385) without mitigation; $\approx$258 with a meter.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Result 2: second by second}
+\begin{figure}
+    \centering
+    \includegraphics[height=0.62\textheight]{fig_timeline_abrupt.png}
+    \caption{Left: no mitigation. Right: meter + verified-client bypass}
+\end{figure}
+\footnotesize Mitigation starts in the same second as the alarm (1\,s after the attack). With bypass every user connects at once.
+\end{frame}
+
+\begin{frame}{Fixed since the first version: attacks during warm-up}
+\begin{itemize}
+    \item Each detector first learns ``normal'' for 60\,s (\textbf{warm-up}).
+    \item \textbf{First version}: the gate worked only after warm-up, so an attack starting during warm-up was learned as normal.
+    \item \textbf{Fix}: warm-up seconds count only if the gate accepts them.
+\end{itemize}
+\begin{table}
+\centering\small
+\begin{tabular}{lc}
+\toprule
+\textbf{$10\times$ flood starting 10\,s after the users} & \textbf{caught} \\
+\midrule
+Static, EWMA, Half-Space Trees & \alert{0/3} \\
+EWMA + gate / HST + gate, first version & \alert{0/3} \\
+\textbf{EWMA + gate / HST + gate, fixed} & \textbf{3/3} (49\,s after start) \\
+\bottomrule
+\end{tabular}
+\caption{Attack during warm-up}
+\end{table}
+\footnotesize All 48 earlier results are unchanged with the fix (checked by replay).
+\end{frame}
+
+\begin{frame}{Distributed attack and choice of $\tau$}
+\begin{columns}[T]
+\column{0.48\textwidth}
+\textbf{Attack split over h1, h11, h12}
+\begin{itemize}\footnotesize
+    \item Abrupt: every detector 2/2, $\approx$1\,s
+    \item Ramp +1\%/s: EWMA + gate \textbf{2/2} (3.09$\times$); plain EWMA 0/2
+    \item Bypass: 0.7\% of requests affected (none: 20.6\%)
+\end{itemize}
+\footnotesize Same as one attacker: the detector watches the \textbf{total} traffic reaching the server.
+\column{0.52\textwidth}
+\includegraphics[width=\linewidth]{fig_tau.png}
+\footnotesize Higher $\tau$ catches the ramp earlier (5.7$\times$ at 0.3, 2.3$\times$ at 0.95). Crowd false alarms do not change. We use $\tau = 0.7$.
+\end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Discussion}
+% =====================================================================
+\begin{frame}{Advantages and Disadvantages}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{\textcolor{usr}{Advantages}}
+\begin{itemize}\small
+    \item Catches slow attacks that adaptive detectors miss
+    \item No extra false alarms on real flash crowds
+    \item Works with \textbf{any} learning detector
+    \item Evidence cannot be faked from outside
+    \item Constant controller load: counters only
+    \item Standard OpenFlow 1.3 + Open vSwitch; no new hardware
+    \item Mitigation protects real users
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{\textcolor{atk}{Disadvantages}}
+\begin{itemize}\small
+    \item Bots that \textbf{complete} real connections pass the gate (0/3)
+    \item TCP only (needs FINs)
+    \item Fixes what a detector learns, not how it alarms (HST still false-alarms)
+    \item Brand-new visitors must pass the meter
+    \item Attack during warm-up is caught late (49\,s)
+    \item Small testbed, one controller
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Future Work}
+% =====================================================================
+\begin{frame}{Future scale: larger topology}
+\centering
+\begin{tikzpicture}[
+  sp/.style={draw, rounded corners=2pt, fill=blue!15, minimum width=12mm, minimum height=6mm, font=\scriptsize\bfseries},
+  lf/.style={draw, rounded corners=2pt, fill=blue!8, minimum width=12mm, minimum height=6mm, font=\scriptsize\bfseries},
+  grp/.style={draw, rounded corners=2pt, minimum width=14mm, minimum height=6mm, font=\tiny, align=center}]
+\node[sp] (sp1) at (-1.8,0) {spine 1}; \node[sp] (sp2) at (1.8,0) {spine 2};
+\foreach \i/\x in {1/-4.2,2/-1.4,3/1.4,4/4.2}{ \node[lf] (l\i) at (\x,-1.4) {leaf \i};
+  \draw (l\i) -- (sp1); \draw (l\i) -- (sp2); }
+\node[grp, draw=usr, fill=usr!10] at (-4.2,-2.6) {users\\$\sim$100 addr.};
+\node[grp, draw=usr, fill=usr!10] at (-1.4,-2.6) {users\\$\sim$100 addr.};
+\node[grp, draw=atk, fill=atk!10] at (1.4,-2.6) {attackers\\+ users};
+\node[grp, draw=ctl, fill=ctl!15] at (4.2,-2.6) {3 servers\\web, API, ...};
+\foreach \i in {1,2,3,4}{ \draw (l\i) -- ++(0,-0.85); }
+\end{tikzpicture}
+\begin{itemize}\small
+    \item \textbf{Leaf--spine} data-centre topology: 2 spines, 4 leaves, 40+ hosts, hundreds of user addresses.
+    \item \textbf{Several servers}, each with its own gate and counters on its leaf port.
+    \item Attackers on every leaf; longer runs with day-like traffic changes.
+    \item Measure \textbf{controller overhead} (CPU, messages per second) as the network grows.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Future Work}
+\begin{itemize}
+    \item Re-run the early-attack and distributed experiments on the kernel datapath with more repeats.
+    \item Defend against \textbf{completing bots} (application-layer floods) and attackers who target the gate.
+    \item Extend the evidence beyond SYN/FIN: RST, persistent HTTP, UDP and QUIC services.
+    \item Compare directly with the newest adaptive SDN detector \cite{zhang2026time}.
+    \item Write and submit the research paper (draft ready).
+\end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{Summary}
+% =====================================================================
+\begin{frame}{Summary}
+\begin{enumerate}
+    \item \textbf{Problem}: adaptive SDN DDoS detectors can be slowly ``boiled''. A $10\times$ flood went unnoticed.
+    \item \textbf{Solution}: \textbf{Evidence-Gated Learning}. A detector may learn only while the server completes connections ($e_n \ge 0.7$), measured with switch counters.
+    \item \textbf{Detection}: slow attack caught in \textbf{11/11} runs at $\approx$2.9$\times$; real flash crowds accepted.
+    \item \textbf{Mitigation}: meter + verified-client bypass. Users affected: \textbf{0.4\%} (no mitigation 34.5\%, plain meter 87.7\%).
+\end{enumerate}
+\vspace{3mm}
+\footnotesize Code, data and figures: \texttt{github.com/Anirudh-N-15/mininet} (branch \texttt{egl})
+\end{frame}
+
+\begin{frame}{References}
+\footnotesize
+\begin{thebibliography}{99}
+\bibitem{rubinstein2009antidote}
+B. I. P. Rubinstein et al.,
+\textit{ANTIDOTE: Understanding and Defending against Poisoning of Anomaly Detectors},
+ACM IMC, 2009.
+\bibitem{chantin2009frog}
+E. Chan-Tin, D. Feldman, N. Hopper, Y. Kim,
+\textit{The Frog-Boiling Attack: Limitations of Anomaly Detection for Secure Network Coordinate Systems},
+SecureComm, 2009.
+\bibitem{wang2002syn}
+H. Wang, D. Zhang, K. G. Shin,
+\textit{Detecting SYN Flooding Attacks}, IEEE INFOCOM, 2002.
+\bibitem{tan2011hst}
+S. C. Tan, K. M. Ting, T. F. Liu,
+\textit{Fast Anomaly Detection for Streaming Data}, IJCAI, 2011.
+\bibitem{zhang2026time}
+Z. Zhang, S. Wang, A. Taha, E. Bou-Harb, X. Tao,
+\textit{When Time Meets Space: Entropy Integration and Dynamic Threshold for Adaptive DDoS Detection in SDN}, arXiv:2608.15642, 2026.
+\bibitem{shin2013avantguard}
+S. Shin, V. Yegneswaran, P. Porras, G. Gu,
+\textit{AVANT-GUARD: Scalable and Vigilant Switch Flow Management in Software-Defined Networks}, ACM CCS, 2013.
+\bibitem{lantz2010mininet}
+B. Lantz, B. Heller, N. McKeown,
+\textit{A Network in a Laptop: Rapid Prototyping for Software-Defined Networks}, ACM HotNets, 2010.
+\end{thebibliography}
+\end{frame}
+
+\begin{frame}
+\centering
+\vspace{1cm}
+{\Huge Thank You}\\[8mm]
+{\large Questions?}
+\end{frame}
+
+\end{document}
