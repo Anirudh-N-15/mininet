@@ -68,7 +68,7 @@ Department of Computer Science and Engineering \\
 National Institute of Technology Calicut
 }
 
-\date{\today}
+\date{November 30, 2026}
 
 % ================= Document =================
 \begin{document}
@@ -438,72 +438,6 @@ Analysis & Python, matplotlib & Tables and figures, 95\% CI \\
 % =====================================================================
 \section{Results}
 % =====================================================================
-\begin{frame}{Result 1: the gate catches the slow attack}
-\begin{figure}
-    \centering
-    \includegraphics[width=\linewidth]{step4_detectors.png}
-    \caption{One run of each scenario. Red marks = alarms; grey = gate closed}
-\end{figure}
-\end{frame}
-
-\begin{frame}{Result 1: over repeated runs}
-\begin{table}
-\centering\footnotesize
-\begin{tabular}{lccc}
-\toprule
- & \textbf{Abrupt $10\times$} & \textbf{Slow ramp (+0.5\%/s)} & \textbf{Flash crowd} \\
- & caught & caught (at what size) & false alarms \\
-\midrule
-Static & 5/5 (1.1\,s) & 5/5 (2.17$\times$) & \alert{5/5} \\
-EWMA & 5/5 (1.1\,s) & \alert{1/5} (10.2$\times$) & 1/5 \\
-Half-Space Trees & 5/5 (1.1\,s) & \alert{1/5} & \alert{5/5} \\
-\midrule
-\textbf{EWMA + gate} & \textbf{5/5 (1.1\,s)} & \textbf{5/5 (2.89$\times$ $\pm$ 0.11)} & \textbf{1/5} \\
-HST + gate & 5/5 (1.1\,s) & 5/5 (1.93$\times$) & \alert{5/5} \\
-\bottomrule
-\end{tabular}
-\caption{Detection over 5 runs per scenario}
-\end{table}
-\begin{itemize}\small
-    \item \textbf{EWMA + gate} is the only one that catches every slow attack and stays quiet for real users.
-    \item Same at +1\%/s (3/3) and +2\%/s (3/3). Plain EWMA: 2 of 11 ramps in total.
-    \item The single crowd false alarm is EWMA's own (same run with or without the gate).
-\end{itemize}
-\end{frame}
-
-\begin{frame}{Theory matches the measurements}
-\begin{itemize}
-    \item Attack at $m\times$ the users' rate $\Rightarrow$ $e_n \approx 1/m$. Gate closes when $1/m < 0.7$:
-    \[ m^{*} = 1/0.7 \approx 1.43 \qquad \textbf{measured: } 1.43\times \]
-    \item After that, ``normal'' is frozen near $1.43\times$ and the alarm line is 3 standard deviations above it:
-    \[ \text{predicted alarm} \approx 2.9\times \qquad \textbf{measured: } 2.89 \pm 0.11\times \]
-    \item Without the gate, if the attack stays a fraction $g$ above what EWMA learned (weight $\beta$), ``normal'' grows by $(1+\beta g)$ per second:
-    \[ n = \frac{\ln F}{\ln(1+\beta g)} \ \text{seconds to reach } F\times \]
-    e.g.\ $\beta = 0.1$, $g = 0.2$: $10\times$ in only 116\,s, with \alert{no alarm}.
-\end{itemize}
-\end{frame}
-
-\begin{frame}{Result 2: mitigation keeps real users served}
-\begin{figure}
-    \centering
-    \includegraphics[height=0.5\textheight]{fig_mitigation.png}
-    \caption{Requests failed or delayed (left) and server half-open peak (right), 3 runs per policy}
-\end{figure}
-\begin{itemize}\footnotesize
-    \item Requests failed or delayed: none \textbf{34.5\%}, plain meter \alert{87.7\%}, meter + bypass \textbf{0.4\%}.
-    \item Server queue: full (385) without mitigation; $\approx$258 with a meter.
-\end{itemize}
-\end{frame}
-
-\begin{frame}{Result 2: second by second}
-\begin{figure}
-    \centering
-    \includegraphics[height=0.62\textheight]{fig_timeline_abrupt.png}
-    \caption{Left: no mitigation. Right: meter + verified-client bypass}
-\end{figure}
-\footnotesize Mitigation starts in the same second as the alarm (1\,s after the attack). With bypass every user connects at once.
-\end{frame}
-
 \begin{frame}{Fixed since the first version: attacks during warm-up}
 \begin{itemize}
     \item Each detector first learns ``normal'' for 60\,s (\textbf{warm-up}).
@@ -523,24 +457,8 @@ EWMA + gate / HST + gate, first version & \alert{0/3} \\
 \end{tabular}
 \caption{Attack during warm-up}
 \end{table}
-\footnotesize All 48 earlier results are unchanged with the fix (checked by replay).
 \end{frame}
 
-\begin{frame}{Distributed attack and choice of $\tau$}
-\begin{columns}[T]
-\column{0.48\textwidth}
-\textbf{Attack split over h1, h11, h12}
-\begin{itemize}\footnotesize
-    \item Abrupt: every detector 2/2, $\approx$1\,s
-    \item Ramp +1\%/s: EWMA + gate \textbf{2/2} (3.09$\times$); plain EWMA 0/2
-    \item Bypass: 0.7\% of requests affected (none: 20.6\%)
-\end{itemize}
-\footnotesize Same as one attacker: the detector watches the \textbf{total} traffic reaching the server.
-\column{0.52\textwidth}
-\includegraphics[width=\linewidth]{fig_tau.png}
-\footnotesize Higher $\tau$ catches the ramp earlier (5.7$\times$ at 0.3, 2.3$\times$ at 0.95). Crowd false alarms do not change. We use $\tau = 0.7$.
-\end{columns}
-\end{frame}
 
 % =====================================================================
 \section{Discussion}
@@ -599,7 +517,7 @@ EWMA + gate / HST + gate, first version & \alert{0/3} \\
 
 \begin{frame}{Future Work}
 \begin{itemize}
-    \item Re-run the early-attack and distributed experiments on the kernel datapath with more repeats.
+    \item Re-run the early-attack and distributed experiments on the kernel datapath as well as userspace with more repeats.
     \item Defend against \textbf{completing bots} (application-layer floods) and attackers who target the gate.
     \item Extend the evidence beyond SYN/FIN: RST, persistent HTTP, UDP and QUIC services.
     \item Compare directly with the newest adaptive SDN detector \cite{zhang2026time}.
