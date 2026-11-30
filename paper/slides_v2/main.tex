@@ -253,7 +253,7 @@ We call this \textbf{Evidence-Gated Learning (EGL)}.
 \node[lbl,anchor=south west] at (-1.1,1.35) {\textbf{Data plane}: Open vSwitch (Mininet)};
 \draw[black!30,rounded corners] (-1.25,-1.35) rectangle (11.6,1.3);
 \node[st] (tel) at (2.6,-3.3) {\textbf{1. Telemetry}\\counters every 1\,s};
-\node[st] (det) at (6.6,-3.3) {\textbf{2. Detector}\\EWMA or HST};
+\node[st] (det) at (6.6,-3.3) {\textbf{2. Detector}\\EWMA\\{\scriptsize (HST for comparison)}};
 \node[st,draw=atk] (mit) at (10.5,-3.3) {\textbf{4. Mitigator}\\meter + bypass};
 \node[st,draw=gate,line width=1pt] (gate) at (6.6,-5.3) {\textbf{3. Learning Gate}\\learn only if $e_n \ge \tau$};
 \node[st] (base) at (10.5,-5.3) {\textbf{Trusted baseline}\\median of\\trusted seconds};
