@@ -38,7 +38,8 @@ from dataclasses import dataclass
 @dataclass
 class GateDecision:
     open: bool
-    reason: str   # "evidence" | "low-completion" | "too-fast" | "no-traffic"
+    # "evidence" | "low-completion" | "too-fast" | "concentrated" | "no-traffic"
+    reason: str
 
 
 def _median(values):
@@ -49,16 +50,45 @@ def _median(values):
     return s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2])
 
 
+def _pctl(values, q):
+    """Nearest-rank percentile (q in [0,1]); None on empty."""
+    s = sorted(values)
+    if not s:
+        return None
+    k = min(len(s) - 1, max(0, int(round(q * (len(s) - 1)))))
+    return s[k]
+
+
 class LearningGate:
-    def __init__(self, tau=0.7, drift_per_s=None, anchor_windows=120):
+    """Decides whether a detector may learn this window.
+
+    Default gate: learn only while completion e_n >= tau (the paper's core).
+    Two optional guards, each off unless enabled, for the ablation study:
+      * drift budget (drift_per_s): refuse evidenced growth that is too fast.
+      * per-source guard (source_guard): refuse evidenced growth that comes from
+        a few busy sources rather than many. A flash crowd adds *clients* at the
+        usual per-client rate; a real-IP botnet adds *rate per client*. We cap
+        the per-source completion rate at (1+eps) x its trusted p95.
+    The per-source guard needs per-window counts of distinct completing sources;
+    when they are not supplied it is inert, so plain calls behave as before.
+    """
+
+    def __init__(self, tau=0.7, drift_per_s=None, anchor_windows=120,
+                 source_guard=False, source_eps=0.5, source_windows=120):
         self.tau = tau
         self.drift_per_s = drift_per_s
+        self.source_guard = source_guard
+        self.source_eps = source_eps
         self._approved = deque(maxlen=anchor_windows)  # SYN rates the gate trusted
+        self._rho = deque(maxlen=source_windows)       # per-source completion rates
 
-    def decide(self, rates, completion):
+    def decide(self, rates, completion, sources=None, completions=None):
         x = rates["syn"]
+        rho = None
+        if sources is not None and completions is not None and sources > 0:
+            rho = completions / sources
         if completion is None:
-            # fewer than a handful of SYNs in the evidence window: there is
+            # fewer than a handful of requests in the evidence window: there is
             # almost no traffic, so there is nothing to poison the model with
             decision = GateDecision(True, "no-traffic")
         elif completion < self.tau:
@@ -69,10 +99,15 @@ class LearningGate:
             ceiling = _median(self._approved) * (1 + self.drift_per_s) ** (len(self._approved) / 2)
             decision = (GateDecision(True, "evidence") if x <= ceiling
                         else GateDecision(False, "too-fast"))
+        elif (self.source_guard and rho is not None and len(self._rho) >= 10
+              and rho > (1 + self.source_eps) * _pctl(self._rho, 0.95)):
+            decision = GateDecision(False, "concentrated")
         else:
             decision = GateDecision(True, "evidence")
         if decision.open:
             self._approved.append(x)
+            if rho is not None:
+                self._rho.append(rho)
         return decision
 
     @property

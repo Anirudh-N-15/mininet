@@ -7,8 +7,9 @@ from egl import pipeline
 from egl.telemetry import Snapshot, TelemetryWindow
 
 
-def snap(t, syn=0, fin=0, synack=0, srv_tx=0):
-    return Snapshot(t, dict(syn=syn, fin=fin, synack=synack, srv_tx=srv_tx))
+def snap(t, syn=0, fin=0, synack=0, srv_tx=0, rst=0, icmp=0, psh=0):
+    return Snapshot(t, dict(syn=syn, fin=fin, synack=synack, srv_tx=srv_tx,
+                            rst=rst, icmp=icmp, psh=psh))
 
 
 class TelemetryTest(unittest.TestCase):
@@ -61,6 +62,57 @@ class TelemetryTest(unittest.TestCase):
         tw.update(snap(0, syn=1000))
         w = tw.update(snap(1, syn=7))       # rule re-installed -> reset
         self.assertEqual(w.deltas["syn"], 7)
+
+    def test_syn_only_matches_legacy(self):
+        # with no RST/ICMP, the generalised ratio equals the v1 FIN/SYN ratio,
+        # so every earlier SYN-flood experiment reads exactly as before
+        tw = TelemetryWindow(evidence_seconds=5, min_syn=3)
+        tw.update(snap(0))
+        syn = fin = 0
+        for t in range(1, 11):
+            syn += 4 + (200 if t > 5 else 0)
+            fin += 4
+            w = tw.update(snap(t, syn=syn, fin=fin))
+        self.assertAlmostEqual(w.completion, w.completion_legacy)
+        self.assertAlmostEqual(w.completion, 20 / 1020)
+
+    def test_ack_flood_drives_completion_to_zero_via_rst(self):
+        # an ACK flood sends no SYNs; the server answers each stray ACK with a
+        # RST, so the generalised denominator (SYN+RST+ICMP) catches it while
+        # the legacy FIN/SYN ratio, blind to RST, would miss it
+        tw = TelemetryWindow(evidence_seconds=5, min_syn=3)
+        tw.update(snap(0))
+        syn = fin = rst = 0
+        for t in range(1, 11):
+            syn += 4
+            fin += 4
+            rst += 200 if t > 5 else 0       # ACK flood from t=6
+            w = tw.update(snap(t, syn=syn, fin=fin, rst=rst))
+        self.assertLess(w.completion, 0.05)          # generalised: attack seen
+        self.assertAlmostEqual(w.completion_legacy, 1.0)  # legacy: fooled
+
+    def test_udp_flood_drives_completion_to_zero_via_icmp(self):
+        tw = TelemetryWindow(evidence_seconds=5, min_syn=3)
+        tw.update(snap(0))
+        syn = fin = icmp = 0
+        for t in range(1, 11):
+            syn += 4
+            fin += 4
+            icmp += 200 if t > 5 else 0       # UDP flood -> ICMP unreachable
+            w = tw.update(snap(t, syn=syn, fin=fin, icmp=icmp))
+        self.assertLess(w.completion, 0.05)
+
+    def test_response_ratio_tracks_served_requests(self):
+        # every request served -> one PSH data segment -> resp_ratio ~ 1
+        tw = TelemetryWindow(evidence_seconds=5, min_syn=3)
+        tw.update(snap(0))
+        syn = fin = psh = 0
+        for t in range(1, 6):
+            syn += 4
+            fin += 4
+            psh += 4
+            w = tw.update(snap(t, syn=syn, fin=fin, psh=psh))
+        self.assertAlmostEqual(w.resp_ratio, 1.0)
 
 
 class PipelineTest(unittest.TestCase):

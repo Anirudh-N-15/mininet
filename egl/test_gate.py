@@ -41,6 +41,29 @@ class GateDecisionTest(unittest.TestCase):
         self.assertTrue(g.decide({"syn": 7.5}, 1.0).open)
         self.assertEqual(g.decide({"syn": 30.0}, 1.0).reason, "too-fast")
 
+    def test_source_guard_is_inert_without_source_counts(self):
+        # plain calls (no sources/completions) behave exactly as before
+        g = LearningGate(tau=0.7, source_guard=True)
+        self.assertTrue(g.decide({"syn": 6}, 0.98).open)
+
+    def test_source_guard_allows_a_crowd_of_many_clients(self):
+        # a flash crowd: completions and sources rise together, so the
+        # per-source rate stays flat and the gate stays open
+        g = LearningGate(tau=0.7, source_guard=True, source_eps=0.5)
+        for _ in range(20):
+            g.decide({"syn": 6.0}, 1.0, sources=6, completions=6)
+        d = g.decide({"syn": 30.0}, 1.0, sources=30, completions=30)  # x5 clients
+        self.assertTrue(d.open)
+
+    def test_source_guard_blocks_few_busy_sources(self):
+        # a real-IP botnet: completions rise but the sources do not, so the
+        # per-source rate climbs and the gate closes
+        g = LearningGate(tau=0.7, source_guard=True, source_eps=0.5)
+        for _ in range(20):
+            g.decide({"syn": 6.0}, 1.0, sources=6, completions=6)
+        d = g.decide({"syn": 30.0}, 1.0, sources=8, completions=30)  # 8 bots, busy
+        self.assertEqual((d.open, d.reason), (False, "concentrated"))
+
 
 class GatedDetectorTest(unittest.TestCase):
     """The paper's claim in miniature, with completion ~ users / total."""

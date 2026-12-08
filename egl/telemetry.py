@@ -13,7 +13,15 @@ Pure Python, no Ryu: tested by test_telemetry.py.
 from collections import deque
 from dataclasses import dataclass, field
 
-FIELDS = ("syn", "fin", "synack", "srv_tx", "bypass")
+# v2 adds rst/icmp/psh counters (server-side evidence that generalises the
+# completion ratio to ACK, UDP and Slowloris floods). Old callers that build a
+# Snapshot with only the original fields still work: a missing counter reads 0.
+FIELDS = ("syn", "fin", "synack", "srv_tx", "bypass", "rst", "icmp", "psh")
+
+# What the evidence denominator counts: every distinct client-initiated
+# interaction the server had to answer. FIN in the numerator is the only one of
+# these the server sends when it *completes* an interaction.
+REQUESTS = ("syn", "rst", "icmp")
 
 
 @dataclass
@@ -28,8 +36,10 @@ class Window:
     dt: float
     rates: dict          # name -> packets / s in this window
     deltas: dict         # name -> packets in this window
-    completion: object   # float in [0, 1+] or None = not enough evidence
-    evidence_syn: int    # SYNs inside the evidence window
+    completion: object   # unified FIN / (SYN+RST+ICMP), or None = no evidence
+    evidence_syn: int    # requests (SYN+RST+ICMP) inside the evidence window
+    completion_legacy: object = None  # the v1 ratio FIN / SYN (SYN floods only)
+    resp_ratio: object = None         # PSH / (SYN+RST+ICMP): response evidence
 
 
 def _delta(now, before):
@@ -67,9 +77,18 @@ class TelemetryWindow:
             self._history.popleft()
         syn = sum(d["syn"] for _, d in self._history)
         fin = sum(d["fin"] for _, d in self._history)
-        completion = (fin / syn) if syn >= self.min_syn else None
+        # requests = every interaction the server had to answer (SYN flood ->
+        # SYN, ACK flood -> RST, UDP flood -> ICMP unreachable). For pure SYN
+        # traffic rst = icmp = 0, so this equals the v1 denominator and the old
+        # experiments are unchanged.
+        reqs = sum(d[k] for _, d in self._history for k in REQUESTS)
+        psh = sum(d["psh"] for _, d in self._history)
+        completion = (fin / reqs) if reqs >= self.min_syn else None
+        completion_legacy = (fin / syn) if syn >= self.min_syn else None
+        resp_ratio = (psh / reqs) if reqs >= self.min_syn else None
         return Window(
             t=snap.t, dt=dt,
             rates={k: deltas[k] / dt for k in FIELDS},
-            deltas=deltas, completion=completion, evidence_syn=syn,
+            deltas=deltas, completion=completion, evidence_syn=reqs,
+            completion_legacy=completion_legacy, resp_ratio=resp_ratio,
         )
