@@ -26,7 +26,9 @@ from mininet.log import setLogLevel
 from mininet.net import Mininet
 from mininet.node import OVSSwitch, RemoteController
 
-from egl.topology import ATTACKERS, SERVER_HOST, SERVER_IP, EGLTopology
+from egl.conditions import netem_cmd, server_env
+from egl.topology import (ATTACKERS, SERVER_HOST, SERVER_IP, STP_ROOT, STP_TOPOS,
+                          topos)
 
 GATEWAY_IP = "10.0.0.254"
 GATEWAY_HOST = "h5"   # absorbs the server's replies to spoofed sources
@@ -67,6 +69,17 @@ def curl_loop(server_ip, period=0.5, log=None, sources=None):
             % (pick, iface, server_ip, log, period))
 
 
+def keepalive_loop(server_ip, period=0.5, lifetime=30.0, log=None, sources=None):
+    """A persistent-HTTP user (egl/keepalive_client.py); same log format."""
+    cmd = "python3 -m egl.keepalive_client --server %s --period %s --lifetime %s" % (
+        server_ip, period, lifetime)
+    if log:
+        cmd += " --log %s" % log
+    if sources:
+        cmd += " --sources %s" % ",".join(sources)
+    return cmd
+
+
 def half_open_loop(log):
     """Once a second: half-open (SYN-RECV) connections on the server's port 80."""
     return ('while true; do echo "$(date +%%s.%%N) '
@@ -76,17 +89,33 @@ def half_open_loop(log):
 
 class Scenario:
     def __init__(self, datapath="kernel", controller_port=6653, backlog=511,
-                 new_visitors=False, pool=0, log_dir=None, bots=0):
+                 new_visitors=False, pool=0, log_dir=None, bots=0, topo="egl",
+                 syncookies=False, loss_pct=0.0, delay_ms=0.0, server_delay=None,
+                 header_timeout=None, keepalive=0.0):
         """backlog: the server's connection queue (listen backlog and
         tcp_max_syn_backlog). new_visitors: Linux keeps admitting clients it
         recently completed connections with even when its queue is 3/4 full;
-        True turns that memory off, so every client is a first-time visitor."""
+        True turns that memory off, so every client is a first-time visitor.
+
+        v2 conditions (all off by default = the v1 setup):
+          topo           'egl' (flat), 'egl_border', 'egl_fattree' (STP on)
+          syncookies     server SYN cookies on (Linux default) instead of off
+          loss_pct       packet loss on every user's access link, both ways
+          delay_ms       extra round-trip time on every user's access link
+          server_delay   slow application: seconds before each response
+          header_timeout server closes a connection idle this long (Slowloris T_h)
+          keepalive      >0: users hold persistent connections this many seconds
+        """
         setLogLevel("warning")
         self.pool, self.log_dir = pool, log_dir   # step 5: client IP pools, request logs
         self.bots = bots                          # 5b: real bot addresses on h1
         self.datapath = datapath
         self.backlog, self.new_visitors = backlog, new_visitors
-        self.net = Mininet(topo=EGLTopology(datapath=datapath), switch=OVSSwitch,
+        self.topo_name, self.syncookies = topo, syncookies
+        self.loss_pct, self.delay_ms = loss_pct, delay_ms
+        self.server_delay, self.header_timeout = server_delay, header_timeout
+        self.keepalive = keepalive
+        self.net = Mininet(topo=topos[topo](datapath=datapath), switch=OVSSwitch,
                            controller=RemoteController("c0", ip="127.0.0.1",
                                                        port=controller_port),
                            autoSetMacs=True)
@@ -99,8 +128,10 @@ class Scenario:
         if self.datapath == "user":
             for host in net.hosts:
                 host.cmd("ethtool -K %s tx off >/dev/null 2>&1" % host.defaultIntf())
+        if self.topo_name in STP_TOPOS:
+            self._wait_stp()
         server, gateway = net[SERVER_HOST], net[GATEWAY_HOST]
-        server.cmd("sysctl -qw net.ipv4.tcp_syncookies=0")
+        server.cmd("sysctl -qw net.ipv4.tcp_syncookies=%d" % (1 if self.syncookies else 0))
         server.cmd("sysctl -qw net.ipv4.tcp_max_syn_backlog=%d" % self.backlog)
         if self.new_visitors:
             server.cmd("sysctl -qw net.ipv4.tcp_no_metrics_save=1")
@@ -108,7 +139,10 @@ class Scenario:
         server.cmd("ip route add default via %s" % GATEWAY_IP)
         server.cmd("ip neigh replace %s lladdr %s dev %s nud permanent"
                    % (GATEWAY_IP, gateway.MAC(), server.defaultIntf()))
-        server.cmd("python3 -m egl.web_server 80 %d >/dev/null 2>&1 &" % self.backlog)
+        env = server_env(self.server_delay, self.header_timeout, self.keepalive > 0)
+        server.cmd("%spython3 -m egl.web_server 80 %d >/dev/null 2>&1 &"
+                   % (env, self.backlog))
+        self._impair()
         if self.bots:
             for name in ATTACKERS:
                 bot = net[name]
@@ -129,6 +163,46 @@ class Scenario:
         self.net.stop()
         return False
 
+    def _wait_stp(self, timeout=90):
+        """Topologies with redundant paths run OVS Spanning Tree so the
+        learning switch's floods cannot loop. Wait until no port is still
+        listening or learning, otherwise the first packets are dropped."""
+        root = STP_ROOT.get(self.topo_name)
+        if root and root in self.net:
+            # lowest priority wins the root election: a core switch, not an edge
+            self.net[root].cmd("ovs-vsctl set bridge %s other_config:stp-priority=4096" % root)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            busy = False
+            for sw in self.net.switches:
+                out = sw.cmd("ovs-appctl stp/show %s" % sw.name).lower()
+                if not out.strip() or "listening" in out or "learning" in out:
+                    busy = True
+                    break
+            if not busy:
+                return True
+            time.sleep(2)
+        print("warning: STP did not converge within %d s" % timeout)
+        return False
+
+    def _impair(self):
+        """netem on BOTH ends of every user's access link. Loss on the
+        switch->client side is what matters for the baselines: a lost SYN-ACK
+        makes the client retransmit its SYN, which the server's switch then
+        counts twice, so openings exceed closings with no attack at all."""
+        if not (self.loss_pct or self.delay_ms):
+            return
+        for name in CROWD_HOSTS:
+            if name not in self.net:
+                continue
+            intf = self.net[name].defaultIntf()
+            link = intf.link
+            peer = link.intf2 if link.intf1 is intf else link.intf1
+            for node, i in ((intf.node, intf), (peer.node, peer)):
+                cmd = netem_cmd(i.name, self.loss_pct, self.delay_ms / 2.0)
+                if cmd:
+                    node.cmd(cmd)
+
     def host(self, name):
         return self.net[name]
 
@@ -136,6 +210,8 @@ class Scenario:
         log = (os.path.join(self.log_dir, "%s_%d.log" % (name, k))
                if self.log_dir else None)
         sources = pool_addresses(name, self.pool) if self.pool else None
+        if self.keepalive > 0:
+            return keepalive_loop(SERVER_IP, period, self.keepalive, log, sources)
         return curl_loop(SERVER_IP, period, log, sources)
 
     def start_users(self, names, period=0.5):

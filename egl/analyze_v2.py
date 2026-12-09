@@ -18,8 +18,13 @@ It adds, without touching analyze_eval's v1 outputs:
         analyze_eval's detection table on each per-attack stage directory.
   measured_k.csv       packets per completed connection (the k in the packet
                        amplification bound), from a telemetry CSV's normal phase.
-  evidence_compare.csv FIN-completion vs PSH-response ratio per phase, to decide
-                       which evidence the gate should use (keep-alive / Slowloris).
+  evidence.csv         FIN-completion vs normalised PSH-response: the share of
+                       event windows in which each would close the gate, to
+                       decide which evidence the gate uses (keep-alive / Slowloris).
+  impairments.csv/.tex EGL vs the Wang CUSUM under loss / RTT / slow server
+                       (the paper's tab:cusum).
+  overhead.csv / .tex  controller CPU, OpenFlow msgs/s, packet-ins, flow-table
+                       size, and per-window compute per detector.
 
 Everything is computed FROM the recorded runs. With no runs present each output
 is empty -- this module never invents a measurement.
@@ -184,15 +189,113 @@ def measured_k(telemetry_csv):
 
 
 # ----------------------------------------------- FIN vs PSH evidence --
-def evidence_compare(detector_csv):
-    """Mean FIN-completion and PSH-response ratio over a run, for deciding which
-    evidence the gate uses on keep-alive crowds and Slowloris."""
+def _median(v):
+    s = sorted(v)
+    return None if not s else (s[len(s) // 2] if len(s) % 2 else 0.5 * (s[len(s) // 2 - 1] + s[len(s) // 2]))
+
+
+def evidence_compare(detector_csv, t_event=None, t_end=None, tau=0.7):
+    """Would each kind of evidence have closed the gate during the event?
+
+    FIN evidence: the logged completion ratio, compared with tau directly.
+    PSH evidence: resp_ratio normalised by b_hat, its median before the event
+    (responses per request in normal traffic), then compared with tau.
+    On a legitimate keep-alive crowd the gate should stay OPEN (low % closed);
+    under an attack it should CLOSE (high % closed). -> the gate-signal choice.
+    """
     rows = A.load_rows(detector_csv)
-    comp = [float(r["completion"]) for r in rows if r.get("completion")]
-    resp = [float(r["resp_ratio"]) for r in rows if r.get("resp_ratio")]
+    t = lambda r: float(r["wall_time"])
+    pre = [r for r in rows if t_event is None or t(r) < t_event]
+    ev = [r for r in rows if t_event is not None and t_event <= t(r) <= (t_end or 1e18)]
+    b_hat = _median([float(r["resp_ratio"]) for r in pre if r.get("resp_ratio")])
+    fin = [float(r["completion"]) for r in ev if r.get("completion")]
+    psh = [float(r["resp_ratio"]) / b_hat for r in ev if r.get("resp_ratio") and b_hat]
+    pct = lambda v: round(100.0 * sum(1 for e in v if e < tau) / len(v), 1) if v else None
     mean = lambda v: round(sum(v) / len(v), 3) if v else None
-    return {"fin_completion_mean": mean(comp), "psh_response_mean": mean(resp),
-            "n_windows": len(rows)}
+    return {"b_hat": None if b_hat is None else round(b_hat, 3),
+            "fin_mean": mean(fin), "psh_norm_mean": mean(psh),
+            "fin_gate_closed_pct": pct(fin), "psh_gate_closed_pct": pct(psh),
+            "event_windows": len(ev)}
+
+
+def evidence_table(stage_dir, tau=0.7):
+    rows = []
+    for name, sc, s, csv_path in A.detection_runs(stage_dir):
+        if not os.path.exists(csv_path):
+            continue
+        c = s.get("conditions", {})
+        r = {"run": name, "scenario": sc, "attacker": s.get("attacker", "spoofed"),
+             "keepalive_s": c.get("keepalive_s", 0)}
+        r.update(evidence_compare(csv_path, s.get("t_event"), s.get("t_end"), tau))
+        rows.append(r)
+    return rows
+
+
+# ------------------------------------------------------- impairments --
+def condition_label(c):
+    parts = []
+    if c.get("loss_pct"):
+        parts.append("loss %g%%" % c["loss_pct"])
+    if c.get("delay_ms"):
+        parts.append("RTT +%g ms" % c["delay_ms"])
+    if c.get("server_delay_s"):
+        parts.append("slow server %g s" % c["server_delay_s"])
+    if c.get("syncookies"):
+        parts.append("SYN cookies")
+    return ", ".join(parts) or "baseline"
+
+
+def impairments_table(stage_dir, dets=("ewma_egl", "cusum", "cusum_synonly", "ewma", "static")):
+    """Per condition: crowd runs with a false alarm, and ramp detection, for the
+    detectors that matter to the 'gate, not detector' argument."""
+    groups = {}
+    for _, sc, s, _ in A.detection_runs(stage_dir):
+        groups.setdefault((condition_label(s.get("conditions", {})), sc), []).append(s)
+    rows = []
+    for (cond, sc), runs in sorted(groups.items()):
+        for d in dets:
+            hits = [r["detectors"][d] for r in runs if d in r.get("detectors", {})]
+            if not hits:
+                continue
+            row = {"condition": cond, "scenario": sc, "detector": A.NAMES.get(d, d)}
+            if sc == "crowd":
+                fa = sum(1 for h in hits if h["alarm_windows"] > 0 or h["alarms_in_warmup"] > 0)
+                row["result"] = "false alarm in %d/%d" % (fa, len(hits))
+            else:
+                caught = [h for h in hits if h["first_alarm_s"] is not None]
+                m = A.mean_ci([h["x_fold_at_first_alarm"] for h in caught])
+                row["result"] = "detected %d/%d at %s" % (len(caught), len(hits), A.fmt(m[0], m[1], 2) + "x")
+            rows.append(row)
+    return rows
+
+
+# ---------------------------------------------------------- overhead --
+def overhead_table(stage_dir):
+    """Controller cost per run: CPU, OpenFlow messages, packet-ins, flow-table
+    size (from *_overhead.csv) and per-window compute (from *_detectors.csv)."""
+    rows = []
+    for path in sorted(glob.glob(os.path.join(stage_dir, "*_overhead.csv"))):
+        tag = os.path.basename(path)[:-len("_overhead.csv")]
+        ov = A.load_rows(path)
+        num = lambda key: [float(r[key]) for r in ov if r.get(key) not in (None, "")]
+        mean = lambda v: round(sum(v) / len(v), 2) if v else None
+        flows = num("flow_count")
+        row = {"run": tag, "cpu_pct_mean": mean(num("cpu_pct")),
+               "cpu_pct_max": max(num("cpu_pct")) if num("cpu_pct") else None,
+               "msgs_in_ps": mean(num("msgs_in_ps")), "msgs_out_ps": mean(num("msgs_out_ps")),
+               "packet_in_ps": mean(num("packet_in_ps")),
+               "flow_count_max": int(max(flows)) if flows else None}
+        det_csv = os.path.join(stage_dir, tag + "_detectors.csv")
+        if os.path.exists(det_csv):
+            dr = A.load_rows(det_csv)
+            gate = [float(r["gate_us"]) for r in dr if r.get("gate_us")]
+            row["gate_us_median"] = round(_median(gate), 1) if gate else None
+            for col in (dr[0].keys() if dr else ()):
+                if col.endswith("_us") and col != "gate_us":
+                    v = [float(r[col]) for r in dr if r.get(col)]
+                    row[col.replace("_us", "_us_median")] = round(_median(v), 1) if v else None
+        rows.append(row)
+    return rows
 
 
 # --------------------------------------------------------------- main --
@@ -222,8 +325,19 @@ def main():
             A.write_csv(os.path.join(report, "measured_k.csv"),
                         [{"telemetry": os.path.basename(tele), "packets_per_connection": round(k, 2)}])
 
+    imp = impairments_table(os.path.join(args.eval, "impairments"))
+    A.write_csv(os.path.join(report, "impairments.csv"), imp)
+    A.write_tex(os.path.join(report, "impairments.tex"), imp,
+                "Evidence as a gate vs.\\ as a detector under benign impairments.", "tab:cusum")
+    ev = evidence_table(os.path.join(args.eval, "evidence"))
+    A.write_csv(os.path.join(report, "evidence.csv"), ev)
+    ov = overhead_table(os.path.join(args.eval, "overhead"))
+    A.write_csv(os.path.join(report, "overhead.csv"), ov)
+    A.write_tex(os.path.join(report, "overhead.tex"), ov, "Controller overhead.", "tab:overhead")
+
     print("v2 analysis written to", report)
-    print("operating curve rows:", len(oc), "| per-attack rows:", len(pa))
+    print("rows: operating curve %d | per-attack %d | impairments %d | evidence %d | overhead %d"
+          % (len(oc), len(pa), len(imp), len(ev), len(ov)))
 
 
 if __name__ == "__main__":

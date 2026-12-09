@@ -30,6 +30,7 @@ import time
 
 from egl import user_metrics as um
 from egl.attack import seconds_to_reach
+from egl.conditions import add_condition_args, condition_kwargs, describe
 from egl.scenario import Scenario
 from egl.topology import SERVER_IP
 
@@ -82,6 +83,7 @@ def main():
     ap.add_argument("--suffix", default="", help="appended to result names, e.g. _r2")
     ap.add_argument("--attackers", default="h1,h11,h12",
                     help="hosts the attack is split over (h1 alone = the original single-host runs)")
+    add_condition_args(ap)
     args = ap.parse_args()
     label = policy_label()
     tag = "step5_%s_%s%s" % (args.scenario, label, args.suffix)
@@ -96,7 +98,7 @@ def main():
             os.remove(os.path.join(client_dir, f))
 
     with Scenario(args.datapath, new_visitors=True, pool=args.pool,
-                  log_dir=client_dir) as sc:
+                  log_dir=client_dir, **condition_kwargs(args)) as sc:
         sc.start_half_open_sampler(half_open_log)
         sc.start_users(USERS)
         t_users = time.time()
@@ -147,7 +149,7 @@ def main():
     warm = [(t_users + SETTLE, t_event)]
     summary = {
         "scenario": args.scenario, "policy": label, "growth_per_s": args.growth,
-        "attack_hosts": args.attackers.split(","),
+        "attack_hosts": args.attackers.split(","), "conditions": describe(args),
         "t_users": round(t_users, 3), "t_event": round(t_event, 3), "t_end": round(t_end, 3),
         "baseline_syn_rate": round(base_mean, 2),
         "first_alarm_s": None if first_alarm is None else round(first_alarm, 1),

@@ -24,6 +24,7 @@ import os
 import time
 
 from egl.attack import seconds_to_reach
+from egl.conditions import add_condition_args, condition_kwargs, describe
 from egl.scenario import Scenario
 from egl.topology import SERVER_IP
 
@@ -51,12 +52,13 @@ def main():
     ap.add_argument("--early-at", type=float, default=10.0,
                     help="scenario 'early': attack starts this many seconds after the users,"
                          " i.e. inside the detectors' warm-up")
+    add_condition_args(ap)
     args = ap.parse_args()
     out_dir = os.path.dirname(os.path.abspath(args.detector_csv))
 
     bots = 8 if args.attacker == "completing" else 0
     hosts = tuple(h for h in args.attackers.split(",") if h)
-    with Scenario(args.datapath, bots=bots) as sc:
+    with Scenario(args.datapath, bots=bots, **condition_kwargs(args)) as sc:
         sc.start_users(USERS)
         t_users = time.time()
         # 'early': the attack starts INSIDE the detectors' warm-up
@@ -88,7 +90,7 @@ def main():
     peak = max(float(r["syn_rate"]) for r in during) / base_mean
 
     summary = {"scenario": args.scenario, "attacker": args.attacker,
-               "attack_hosts": list(hosts),
+               "attack_hosts": list(hosts), "conditions": describe(args),
                "t_users": round(t_users, 3), "t_event": round(t_event, 3),
                "t_end": round(t_end, 3),
                "baseline_syn_rate": round(base_mean, 2),

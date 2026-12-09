@@ -89,5 +89,70 @@ class EvidenceTest(unittest.TestCase):
         self.assertAlmostEqual(V.measured_k(tele), 4.0)
 
 
+class EvidenceChoiceTest(unittest.TestCase):
+    def test_keepalive_crowd_closes_fin_gate_but_not_psh_gate(self):
+        # Proposition 1: keep-alive crowd -> FIN completion lags (0.45 < tau),
+        # but responses per request are unchanged, so normalised PSH stays ~1
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "ka.csv")
+        rows = [{"wall_time": t, "syn_rate": "6", "completion": "1.000" if t < 60 else "0.450",
+                 "resp_ratio": "4.000"} for t in range(120)]
+        write_detector_csv(path, rows)
+        r = V.evidence_compare(path, t_event=60, t_end=120)
+        self.assertEqual(r["b_hat"], 4.0)
+        self.assertEqual(r["fin_gate_closed_pct"], 100.0)
+        self.assertEqual(r["psh_gate_closed_pct"], 0.0)
+
+    def test_spoofed_flood_closes_both(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "flood.csv")
+        rows = [{"wall_time": t, "syn_rate": "6", "completion": "1.000" if t < 60 else "0.100",
+                 "resp_ratio": "1.000" if t < 60 else "0.100"} for t in range(120)]
+        write_detector_csv(path, rows)
+        r = V.evidence_compare(path, t_event=60, t_end=120)
+        self.assertEqual((r["fin_gate_closed_pct"], r["psh_gate_closed_pct"]), (100.0, 100.0))
+
+
+def write_json(path, obj):
+    import json
+    with open(path, "w") as fh:
+        json.dump(obj, fh)
+
+
+class ImpairmentsOverheadTest(unittest.TestCase):
+    def test_impairments_table_groups_by_condition(self):
+        d = tempfile.mkdtemp()
+        det = lambda alarm: {"alarms_in_warmup": 0, "alarm_windows": 3 if alarm else 0,
+                             "first_alarm_s": 5.0 if alarm else None,
+                             "x_fold_at_first_alarm": 1.2 if alarm else None}
+        write_json(os.path.join(d, "loss5_r1_crowd.json"),
+                   {"conditions": {"loss_pct": 5}, "detectors": {"cusum": det(True), "ewma_egl": det(False)}})
+        write_json(os.path.join(d, "base_r1_crowd.json"),
+                   {"conditions": {}, "detectors": {"cusum": det(False), "ewma_egl": det(False)}})
+        rows = {(r["condition"], r["detector"]): r["result"] for r in V.impairments_table(d)}
+        self.assertEqual(rows[("loss 5%", "CUSUM (SYN vs FIN+RST)")], "false alarm in 1/1")
+        self.assertEqual(rows[("loss 5%", "EWMA+gate")], "false alarm in 0/1")
+        self.assertEqual(rows[("baseline", "CUSUM (SYN vs FIN+RST)")], "false alarm in 0/1")
+
+    def test_overhead_table(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "egl_r1_abrupt_overhead.csv"), "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["wall_time", "cpu_pct", "msgs_in_ps", "msgs_out_ps", "packet_in_ps", "flow_count"])
+            w.writerow([1, 2.0, 2.0, 2.0, 0.0, 10])
+            w.writerow([2, 4.0, 2.0, 2.0, 0.0, 12])
+        with open(os.path.join(d, "egl_r1_abrupt_detectors.csv"), "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["wall_time", "gate_us", "ewma_egl_us"])
+            for t, us in ((1, 3.0), (2, 5.0), (3, 4.0)):
+                w.writerow([t, us, us * 2])
+        (row,) = V.overhead_table(d)
+        self.assertEqual(row["cpu_pct_mean"], 3.0)
+        self.assertEqual(row["packet_in_ps"], 0.0)
+        self.assertEqual(row["flow_count_max"], 12)
+        self.assertEqual(row["gate_us_median"], 4.0)
+        self.assertEqual(row["ewma_egl_us_median"], 8.0)
+
+
 if __name__ == "__main__":
     unittest.main()

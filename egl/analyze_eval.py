@@ -32,9 +32,11 @@ from collections import defaultdict
 from egl import detectors
 from egl.gate import LearningGate
 
-DETS = ("static", "ewma", "hst", "ewma_egl", "hst_egl", "ewma_egl_legacy", "hst_egl_legacy")
+DETS = ("static", "ewma", "hst", "sted", "cusum", "cusum_synonly",
+        "ewma_egl", "hst_egl", "sted_egl", "ewma_egl_legacy", "hst_egl_legacy")
 NAMES = {"static": "Static", "ewma": "EWMA", "hst": "HST",
-         "ewma_egl": "EWMA+gate", "hst_egl": "HST+gate",
+         "sted": "STED", "cusum": "CUSUM (SYN vs FIN+RST)", "cusum_synonly": "CUSUM (SYN vs FIN)",
+         "ewma_egl": "EWMA+gate", "hst_egl": "HST+gate", "sted_egl": "STED+gate",
          "ewma_egl_legacy": "EWMA+gate (v1 warm-up)", "hst_egl_legacy": "HST+gate (v1 warm-up)"}
 T975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
         8: 2.306, 9: 2.262, 10: 2.228, 15: 2.131, 20: 2.086, 30: 2.042}

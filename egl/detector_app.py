@@ -22,6 +22,7 @@ detector goes from quiet to alarming.
 
 import csv
 import os
+import time
 
 from ryu.base import app_manager
 from ryu.controller import event
@@ -93,10 +94,11 @@ class DetectorApp(app_manager.RyuApp):
         self._csv = csv.writer(self._fh)
         header = ["wall_time", "syn_rate", "srv_tx_rate", "completion",
                   "completion_legacy", "resp_ratio",
-                  "gate_open", "gate_reason", "anchor_syn"]
+                  "gate_open", "gate_reason", "anchor_syn", "gate_us"]
+        # <name>_us: microseconds this detector spent on the window (overhead)
         for name, _, _ in self.dets:
             header += ["%s_%s" % (name, k)
-                       for k in ("alarm", "score", "threshold", "learned", "warming")]
+                       for k in ("alarm", "score", "threshold", "learned", "warming", "us")]
         self._csv.writerow(header)
         self._fh.flush()
         self.logger.info("detectors: %s, gate tau=%s drift=%s -> %s",
@@ -111,18 +113,22 @@ class DetectorApp(app_manager.RyuApp):
         # built on that evidence rather than a volume detector wrapped by a gate.
         x = {"syn": w.rates["syn"], "srv_tx": w.rates["srv_tx"],
              "fin": w.rates["fin"], "rst": w.rates["rst"]}
+        t0 = time.perf_counter()
         decision = self.gate.decide(x, w.completion)
         anchor = self.gate.anchor
+        gate_us = (time.perf_counter() - t0) * 1e6
         fmt = lambda v: "" if v is None else "%.3f" % v
         row = ["%.3f" % ev.wall, "%.2f" % x["syn"], "%.2f" % x["srv_tx"],
                fmt(w.completion), fmt(w.completion_legacy), fmt(w.resp_ratio),
                int(decision.open), decision.reason,
-               "" if anchor[0] is None else "%.2f" % anchor[0]]
+               "" if anchor[0] is None else "%.2f" % anchor[0], "%.1f" % gate_us]
         for name, det, gated in self.dets:
+            t0 = time.perf_counter()
             v = det.observe(x, w.dt, allow_learning=allow_for(gated, det, decision.open))
+            us = (time.perf_counter() - t0) * 1e6
             row += [int(v.alarm), "%.3f" % v.score,
                     "" if v.threshold is None else "%.3f" % v.threshold,
-                    int(v.learned), int(v.warming)]
+                    int(v.learned), int(v.warming), "%.1f" % us]
             if v.alarm and not self.alarming[name]:
                 self.logger.warning("ALARM %s: syn=%.1f/s", name, x["syn"])
                 self.send_event_to_observers(EventAlarm(name, ev.wall, x, anchor))
