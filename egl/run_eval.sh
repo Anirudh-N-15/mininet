@@ -48,7 +48,7 @@ else
   REPEATS_DETECTION=${REPEATS_DETECTION:-5}; REPEATS=${REPEATS:-3}
   G_DET=0.005; G_MIT=0.01; MARGINS="0.5 1.0 2.5"; GROWTHS="0.01 0.02"
 fi
-EVAL="$ROOT/results/eval"
+EVAL=${EVAL:-"$ROOT/results/eval"}   # override per campaign, e.g. EVAL=results/eval_ack
 mkdir -p "$EVAL"
 PROGRESS="$EVAL/progress.log"
 log() { echo "$(date '+%F %T')  $*" | tee -a "$PROGRESS"; }

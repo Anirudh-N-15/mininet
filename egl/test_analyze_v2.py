@@ -89,6 +89,19 @@ class EvidenceTest(unittest.TestCase):
         self.assertAlmostEqual(V.measured_k(tele), 4.0)
 
 
+class LayoutTest(unittest.TestCase):
+    def test_per_attack_dirs_found_in_both_layouts(self):
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "eval_syn", "detection"))      # SYN campaign
+        os.makedirs(os.path.join(root, "eval_ack", "detection"))      # sibling layout
+        os.makedirs(os.path.join(root, "eval_syn", "detection_udp"))  # nested layout
+        ev = os.path.join(root, "eval_syn")
+        self.assertTrue(V._attack_dir(ev, "syn").endswith(os.path.join("eval_syn", "detection")))
+        self.assertTrue(V._attack_dir(ev, "ack").endswith(os.path.join("eval_ack", "detection")))
+        self.assertTrue(V._attack_dir(ev, "udp").endswith("detection_udp"))
+        self.assertIsNone(V._attack_dir(ev, "slowloris"))
+
+
 class EvidenceChoiceTest(unittest.TestCase):
     def test_keepalive_crowd_closes_fin_gate_but_not_psh_gate(self):
         # Proposition 1: keep-alive crowd -> FIN completion lags (0.45 < tau),

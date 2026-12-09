@@ -159,16 +159,25 @@ def plot_operating_curve(report, rows):
 
 
 # ------------------------------------------------- multi-attack Table I --
+def _attack_dir(eval_dir, atk):
+    """Where the detection runs for one attack type live. Accepts either layout:
+    <eval>/detection_<atk>/  or a sibling campaign folder  <eval>/../eval_<atk>/detection/
+    (what EVAL=results/eval_<atk> ./egl/run_eval.sh produces). SYN also falls
+    back to the v1 <eval>/detection/."""
+    eval_dir = os.path.abspath(eval_dir)
+    cands = [os.path.join(eval_dir, "detection_%s" % atk),
+             os.path.join(os.path.dirname(eval_dir), "eval_%s" % atk, "detection")]
+    if atk == "syn":
+        cands.append(os.path.join(eval_dir, "detection"))
+    return next((d for d in cands if os.path.isdir(d)), None)
+
+
 def per_attack_table(eval_dir, attacks=ATTACKS):
-    """Table I across attack types. Expects per-attack detection dirs named
-    detection_<attack>/ (the v2 campaign writes these); falls back to the v1
-    'detection' dir for SYN."""
+    """Table II: detection across attack types (see _attack_dir for layouts)."""
     rows = []
     for atk in attacks:
-        d = os.path.join(eval_dir, "detection_%s" % atk)
-        if not os.path.isdir(d) and atk == "syn":
-            d = os.path.join(eval_dir, "detection")
-        if not os.path.isdir(d):
+        d = _attack_dir(eval_dir, atk)
+        if d is None:
             continue
         for r in A.detection_table(A.detection_runs(d)):
             r = dict(r)
