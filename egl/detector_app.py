@@ -27,7 +27,7 @@ from ryu.base import app_manager
 from ryu.controller import event
 from ryu.controller.handler import set_ev_cls
 
-from egl import detectors
+from egl import baselines, detectors
 from egl.egl_controller import EventTelemetry
 from egl.gate import LearningGate
 
@@ -53,7 +53,10 @@ def build(names):
             mode, base = "legacy", name[:-len("_egl_legacy")]
         elif name.endswith("_egl"):
             mode, base = "egl", name[:-len("_egl")]
-        out.append((name, detectors.make(base)[0], mode))
+        # 'cusum'/'cusum_synonly' are published baselines (egl/baselines.py);
+        # everything else is a volume detector from egl/detectors.py
+        factory = baselines.make if base.startswith("cusum") else detectors.make
+        out.append((name, factory(base)[0], mode))
     return out
 
 
@@ -89,6 +92,7 @@ class DetectorApp(app_manager.RyuApp):
         self._fh = open(path, "w", newline="", encoding="utf-8")
         self._csv = csv.writer(self._fh)
         header = ["wall_time", "syn_rate", "srv_tx_rate", "completion",
+                  "completion_legacy", "resp_ratio",
                   "gate_open", "gate_reason", "anchor_syn"]
         for name, _, _ in self.dets:
             header += ["%s_%s" % (name, k)
@@ -102,11 +106,16 @@ class DetectorApp(app_manager.RyuApp):
     @set_ev_cls(EventTelemetry)
     def _on_window(self, ev):
         w = ev.window
-        x = {"syn": w.rates["syn"], "srv_tx": w.rates["srv_tx"]}
+        # EGL detectors (EWMA/HST) read only syn/srv_tx and never the evidence;
+        # the CUSUM baseline additionally reads fin/rst, because it is a detector
+        # built on that evidence rather than a volume detector wrapped by a gate.
+        x = {"syn": w.rates["syn"], "srv_tx": w.rates["srv_tx"],
+             "fin": w.rates["fin"], "rst": w.rates["rst"]}
         decision = self.gate.decide(x, w.completion)
         anchor = self.gate.anchor
+        fmt = lambda v: "" if v is None else "%.3f" % v
         row = ["%.3f" % ev.wall, "%.2f" % x["syn"], "%.2f" % x["srv_tx"],
-               "" if w.completion is None else "%.3f" % w.completion,
+               fmt(w.completion), fmt(w.completion_legacy), fmt(w.resp_ratio),
                int(decision.open), decision.reason,
                "" if anchor[0] is None else "%.2f" % anchor[0]]
         for name, det, gated in self.dets:
